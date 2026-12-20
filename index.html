@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sunrise</title>
+    <script src="https://cdn.jsdelivr.net/npm/moment@2.30.1/moment.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/moment-timezone@0.5.46/builds/moment-timezone-with-data.min.js"></script>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body { height: 100%; background: #000; color: #fff; overflow: hidden;
+        font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+
+      /* ---------- Video layers (new video fades in over the old one) ---------- */
+      .layer { position: fixed; inset: 0; opacity: 0; transition: opacity 2.5s ease; overflow: hidden; }
+      .layer.on { opacity: 1; }
+      .layer iframe {
+        --h: max(calc(100vh + 160px), calc(56.25vw + 160px));
+        position: absolute; border: 0; pointer-events: none;
+        height: var(--h); width: calc(var(--h) * 1.7778);
+        top: -100px; left: 50%; transform: translateX(-50%);
+      }
+
+      /* ---------- Bottom bar ---------- */
+      #bar {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 5;
+        padding: 110px clamp(20px, 4vw, 56px) clamp(22px, 3.5vh, 36px);
+        background: linear-gradient(to top, rgba(0,0,0,0.6), transparent);
+        font-size: 15px; letter-spacing: 0.14em; text-transform: uppercase;
+        font-variant-numeric: tabular-nums; pointer-events: none;
+      }
+      #main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: clamp(16px, 3vw, 40px); }
+      .name  { font-size: clamp(19px, 2vw, 26px); font-weight: 500; }
+      .sub   { margin-top: 8px; font-size: 13px; opacity: 0.7; }
+      .journey { margin-top: 22px; min-width: 0; text-align: center; }
+      .journey .route { width: 100%; }
+      .count-label { margin-top: 2px; font-size: 13px; opacity: 0.7; letter-spacing: 0.14em; text-align: center; }
+      .count { margin-top: 8px; font-size: clamp(30px, 3.8vw, 46px); font-weight: 200; letter-spacing: 0.06em; line-height: 1.1; }
+      #to { text-align: right; transform: translateX(-12px); }
+
+      /* Route: pin ---- plane ---- pin */
+      .route { display: flex; align-items: center; gap: 10px; }
+      .pin   { width: 10px; height: 10px; border: 1px solid #fff; border-radius: 50%; flex: none; }
+      .track { position: relative; flex: 1; height: 1px;
+               background: repeating-linear-gradient(90deg, rgba(255,255,255,0.55) 0 6px, transparent 6px 12px); }
+      .fill  { position: absolute; left: 0; top: 0; height: 1px; width: 0; background: #fff; }
+      .plane { position: absolute; top: 50%; left: 0; width: 26px; height: 26px;
+               transform: translate(-50%, -50%) rotate(90deg); }
+
+      /* Upcoming sunrises, like the city list on the in-flight map */
+      #upcoming { margin-top: 26px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+                  column-gap: clamp(20px, 4vw, 64px); row-gap: 8px;
+                  font-size: 13px; opacity: 0.68; }
+      #upcoming b { font-weight: 500; opacity: 1; }
+      #upcoming span { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; white-space: nowrap; }
+      #upcoming span:nth-child(2) { justify-self: center; }
+      #upcoming span:nth-child(3) { justify-self: end; }
+
+      @media (max-width: 900px) {
+        #upcoming { column-gap: 8px; font-size: 11px; }
+        #upcoming span { gap: 4px; }
+      }
+
+      /* Small tab, top right: credits */
+      #ui { position: fixed; top: 14px; right: 18px; z-index: 30; display: flex; gap: 8px; align-items: flex-start; }
+      .tab { background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.4); color: #fff; border-radius: 999px;
+             padding: 6px 13px; font: inherit; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase;
+             cursor: pointer; opacity: 0.8; }
+      .tab:hover { opacity: 1; }
+      #creditsPanel { display: none; position: absolute; top: 40px; right: 0; width: min(360px, 86vw); max-height: 55vh;
+             overflow: auto; padding: 14px 16px; background: rgba(0,0,0,0.65); backdrop-filter: blur(8px);
+             border-radius: 10px; font-size: 12px; line-height: 1.5; letter-spacing: 0.02em; }
+      #creditsPanel.open { display: block; }
+      #creditsPanel p { margin-bottom: 7px; opacity: 0.85; }
+      #creditsPanel .ch { margin-top: 6px; font-size: 10px; letter-spacing: 0.2em; text-transform: uppercase; opacity: 0.55; }
+      #creditsPanel .note { margin-top: 10px; font-size: 11px; opacity: 0.5; }
+      #creditsPanel a { color: #fff; }
+      #debug { position: fixed; top: 32px; left: 16px; z-index: 6; font-size: 11px; opacity: 0.75; letter-spacing: 0.06em; font-variant-numeric: tabular-nums; }
+      #error { position: fixed; top: 12px; left: 16px; z-index: 6; font-size: 10px; opacity: 0.6; letter-spacing: 0.08em; }
+
+    </style>
+  </head>
+  <body>
+    <div id="stage"></div>
+    <div id="bar">
+      <div id="main">
+        <div id="from"><div class="name">Loading…</div><div class="sub"></div></div>
+        <div id="to">
+          <div class="name"></div>
+          <div class="sub"></div>
+        </div>
+      </div>
+      <div class="journey">
+        <div class="route">
+          <span class="pin"></span>
+          <div class="track">
+            <div class="fill"></div>
+            <svg class="plane" viewBox="0 0 24 24"><path fill="#fff" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z"/></svg>
+          </div>
+          <span class="pin"></span>
+        </div>
+        <div class="count"></div>
+        <div class="count-label">NEXT SUNRISE IN</div>
+      </div>
+      <div id="upcoming"></div>
+    </div>
+    <div id="error" hidden></div>
+    <div id="debug" hidden></div>
+    <div id="ui">
+      <button id="creditsBtn" class="tab" type="button">Credits</button>
+      <div id="creditsPanel"></div>
+    </div>
+
+    <script>
+      // `video` = YouTube ID of that place's sunrise clip. `title` = the video's title (shown in Credits).
+      const LOCATIONS = [
+        { name: "Haleakalā, Maui", lat: 20.7097, lng: -156.2533, video: "4wt4JXPaI7Y", title: "Sunrise by Jo" },
+        { name: "San Francisco", lat: 37.7749, lng: -122.4194, video: "DW8JQT5NTGo", title: "San Francisco Sunrise (time lapse)" },
+        { name: "Seattle", lat: 47.6062, lng: -122.3321, video: "1S3Iae8YRcE", title: "4K Relaxing 40 Minute Seattle Sunrise | Ambience | Sounds of Nature and City | Skyline | Low Tide" },
+        { name: "Vancouver", lat: 49.2793, lng: -122.9246, video: "1I0MV-UudSA", title: "Vancouver Sunrise Time Lapse" },
+        { name: "Los Angeles", lat: 34.0522, lng: -118.2437, video: "59kBrXBjg6o", title: "Dreamy LA Sunrise Timelapse 4K" },
+        { name: "New York", lat: 40.7128, lng: -74.006, video: "Ah8nAVoG2Uc", title: "Ambient Timelapse of New York City Sunrise 4K" },
+        { name: "Argentina", lat: -34.6037, lng: -58.3816, video: "3bUa-tV1NYA", title: "Sunrise in Argentina" },  // approx: Buenos Aires
+        { name: "Iceland", lat: 64.1466, lng: -21.9426, video: "7C6DBc7HzsE", title: "Sunrise over Iceland" },  // approx: Reykjavik
+        { name: "London", lat: 51.5074, lng: -0.1278, video: "oQxN-9ckFQs", title: "London Sunrise TimeLapse" },
+        { name: "Paris", lat: 48.8566, lng: 2.3522, video: "-S1HuyxxCHk", title: "Golden Sunrise - Sunrise in Paris - Time Lapse in 4K HDR 60FPS" },
+        { name: "Sweden", lat: 59.3293, lng: 18.0686, video: "XpE2SyjT2FM", title: "Sunrise on the sea - Sweden" },  // approx: Stockholm
+        { name: "Motovun, Croatia", lat: 45.3375, lng: 13.8283, video: "tuJcfYKPWxg", title: "Motovun, Croatia : A Beautiful Istrian Sunrise" },
+        { name: "Ørnfløya, Norway", lat: 69.63, lng: 18.0, video: "iWxe61-GOiU", title: "" },
+        { name: "Maldives", lat: 4.1755, lng: 73.5093, video: "n4D977Li62c", title: "Relaxing Maldives sunrise with original audio - 4K" },
+        { name: "Phuket", lat: 7.8804, lng: 98.3923, video: "fuX6I18Vgow", title: "Sunrise over Island Phuket Thailand Time Lapse 4K" },
+        { name: "Bali", lat: -8.6478, lng: 115.1385, video: "gqVdUG0hzi4", title: "Sunrise Timelapse - Canggu, Bali" },
+        { name: "Hong Kong", lat: 22.3193, lng: 114.1694, video: "kf8dS2Qq3sA", title: "Timelapse Sunrise at Victoria Harbour, Hong Kong, 4K" },
+        { name: "Shanghai", lat: 31.2304, lng: 121.4737, video: "zhkhyBviWDE", title: "" },
+        { name: "Sun Moon Lake", lat: 23.8567, lng: 120.9154, video: "Du_gmesDM_M", title: "[4k] Sunrise at Sun Moon Lake, Taiwan" },
+        { name: "Gangneung, Korea", lat: 37.7519, lng: 128.8761, video: "MK6Pf8jyftQ", title: "Sunrise in Gangeung, Gangwon-do, East Sea of South Korea" },
+        { name: "Mount Fuji", lat: 35.3606, lng: 138.7274, video: "mePvX6qO2Tg", title: "Mt Fuji Sunrise Timelapse", endAt: 30 },
+        { name: "Tokyo", lat: 35.6762, lng: 139.6503, video: "OeEOkc_3Kho", title: "Tokyo Japan Sunrise Time Lapse (4K UHD)" },
+        { name: "Raglan, NZ", lat: -37.8, lng: 174.88, video: "aEXOooyzVMg", title: "Sunrise Timelapse | Manu Bay, Raglan, New Zealand | GoPro HERO9, 4K", endAt: 270 },
+      ];
+
+      const REFETCH_MS = 30 * 60 * 1000;   // refresh the API data every 30 min
+      const TICK_MS = 1000;                // update the countdown every second
+      const TRIM_END = 20;                 // seconds cut off the end of every video, so YouTube's
+                                           // "more videos" end screen never shows (the last frame holds)
+
+      let windows = []; // { name, video, tz, dawn, sunrise, end } as moments
+      let lastFetch = 0;
+
+      // ----- Original API code (only change: also keep the video id) -----
+      async function fetchDay(loc, date) {
+        const url = `https://api.sunrisesunset.io/json?lat=${loc.lat}&lng=${loc.lng}&date=${date}&time_format=unix`;
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`${loc.name}: HTTP ${res.status}`);
+        const data = await res.json();
+        if (data.status !== "OK") throw new Error(`${loc.name}: ${data.status}`);
+        const r = data.results;
+        if (!r.sunrise || !r.dawn) return null; // polar day/night, no sunrise
+        const tz = data.tzid || "UTC";
+        const end = r.golden_hour_morning?.end || +r.sunrise + 1800;
+        return {
+          name: loc.name,
+          video: loc.video,
+          start: loc.start ?? 10,        // optional: skip an intro (seconds)
+          trimEnd: loc.trimEnd,          // optional: cut more or less off the end
+          tz,
+          dawn: moment.unix(+r.dawn),
+          sunrise: moment.unix(+r.sunrise),
+          end: moment.unix(+end),
+        };
+      }
+
+      async function loadAll() {
+        lastFetch = Date.now(); // mark the attempt so failures don't retry every tick
+        const errEl = document.getElementById("error");
+        // "yesterday" covers locations whose local date is behind ours (e.g. Hawaii).
+        const jobs = [];
+        for (const loc of LOCATIONS) {
+          for (const date of ["yesterday", "today", "tomorrow"]) {
+            jobs.push(fetchDay(loc, date));
+          }
+        }
+        const results = await Promise.allSettled(jobs);
+        const fresh = results.filter((r) => r.status === "fulfilled" && r.value).map((r) => r.value);
+        const failed = results.filter((r) => r.status === "rejected");
+        if (fresh.length) windows = fresh;
+        errEl.hidden = failed.length === 0;
+        errEl.textContent = failed.length ? `Couldn't load some data (${failed[0].reason.message}).` : "";
+        render();
+      }
+
+      function fmtDuration(ms) {
+        const mins = Math.round(Math.abs(ms) / 60000);
+        if (mins < 60) return `${mins}m`;
+        const h = Math.floor(mins / 60);
+        return `${h}h ${mins % 60}m`;
+      }
+
+      // ----- Journey sequence + countdown -----
+      function clock(ms) {                       // 11523000 -> "03:12:03"
+        const s = Math.max(0, Math.floor(ms / 1000));
+        const p = (n) => String(n).padStart(2, "0");
+        return `${p(Math.floor(s / 3600))}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}`;
+      }
+
+      function sequence() {                      // every known sunrise, in time order, no duplicates
+        const seen = new Set();
+        return windows
+          .filter((w) => { const k = w.name + w.sunrise.unix(); if (seen.has(k)) return false; seen.add(k); return true; })
+          .sort((a, b) => a.sunrise - b.sunrise);
+      }
+
+      function render() {
+        if (Date.now() - lastFetch > REFETCH_MS) loadAll();
+        const seq = sequence();
+        if (!seq.length) return;                 // still loading (or API unreachable)
+
+        const now = moment();
+        const prev = seq.filter((w) => w.sunrise.isSameOrBefore(now)).pop(); // current location
+        const future = seq.filter((w) => w.sunrise.isAfter(now));
+        const next = future[0];                                              // next destination
+        const origin = prev || next;
+        setVideo(origin);
+
+        const from = document.getElementById("from");
+        from.querySelector(".name").textContent = origin.name;
+        from.querySelector(".sub").textContent = prev ? `sun rose ${fmtDuration(now - prev.sunrise)} ago` : "";
+
+        if (next) {
+          const to = document.getElementById("to");
+          to.querySelector(".name").textContent = next.name;
+          document.querySelector(".count").textContent = clock(next.sunrise - now);
+          to.querySelector(".sub").textContent = next.sunrise.clone().tz(next.tz).format("HH:mm z");
+          const pct = prev ? Math.min(100, Math.max(0, ((now - prev.sunrise) / (next.sunrise - prev.sunrise)) * 100)) : 0;
+          document.querySelector(".fill").style.width = pct + "%";
+          document.querySelector(".plane").style.left = pct + "%";
+        }
+
+        // The next few sunrises after that, with their local times
+        const upcoming = document.getElementById("upcoming");
+        upcoming.innerHTML = future.slice(1, 4).map((w) =>
+          `<span><b>${w.name}</b>${w.sunrise.clone().tz(w.tz).format("HH:mm")} · in ${fmtDuration(w.sunrise - now)}</span>`
+        ).join("");
+      }
+
+      // ----- Video crossfade, driven by the sequence -----
+      const stage = document.getElementById("stage");
+      const ytQueue = [];
+      let currentPlace = null, layerCount = 0;
+      const origin_ = location.protocol.indexOf("http") === 0 ? "&origin=" + encodeURIComponent(location.origin) : "";
+      const ytParams = "enablejsapi=1&controls=0&disablekb=1&rel=0&modestbranding=1&playsinline=1&iv_load_policy=3&fs=0&mute=1&autoplay=1" + origin_;
+
+      function setVideo(w) {
+        if (!w.video || currentPlace === w.name) return;
+        currentPlace = w.name;
+        const id = "yt" + (++layerCount);
+        const layer = document.createElement("div");
+        layer.className = "layer";
+        layer.style.backgroundImage = `url(https://i.ytimg.com/vi/${w.video}/maxresdefault.jpg)`;
+        layer.style.backgroundSize = "cover";
+        layer.style.backgroundPosition = "center";
+        layer.innerHTML = `<iframe id="${id}" title="${w.name}" src="https://www.youtube.com/embed/${w.video}?${ytParams}&start=${w.start || 0}"
+          allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin"></iframe>`;
+        layer.startAt = w.start || 0;
+        layer.trimEnd = w.trimEnd;                 // undefined = use the default below
+        layer.place = w.name;
+        stage.appendChild(layer);
+
+        const bind = () => {
+          layer.player = new YT.Player(id, { events: {
+            onReady: (e) => {
+              e.target.mute();
+              if (layer.startAt) e.target.seekTo(layer.startAt, true);
+              e.target.playVideo();
+              layer.classList.add("on");
+              document.querySelectorAll(".layer").forEach((l) => {
+                if (l !== layer) { l.classList.remove("on"); setTimeout(() => l.remove(), 3000); }
+              });
+              setTimeout(() => {
+                if (!allPaused && e.target.getPlayerState() !== YT.PlayerState.PLAYING) {
+                  e.target.mute();
+                  e.target.playVideo();
+                }
+              }, 1500);
+            },
+            onError: (e) => {
+              const codes = {2:"invalid video ID",5:"HTML5 player error",100:"video unavailable",101:"embedding disabled",150:"embedding disabled"};
+              const error = document.getElementById("error");
+              error.hidden = false;
+              error.textContent = `${layer.place}: ${codes[e.data] || "YouTube playback error"}`;
+              layer.classList.add("on");
+            },
+            onStateChange: (e) => {
+              if (e.data === YT.PlayerState.PLAYING) e.target.mute();   // videos always stay silent
+              if (e.data === YT.PlayerState.PLAYING && !layer.classList.contains("on")) {
+                layer.classList.add("on");                       // fade the new video in...
+                document.querySelectorAll(".layer").forEach((l) => {
+                  if (l !== layer) { l.classList.remove("on"); setTimeout(() => l.remove(), 3000); }  // ...and the old one out
+                });
+              }
+              if (e.data === YT.PlayerState.ENDED) {
+                layer.held = true;
+                const duration = e.target.getDuration();
+                if (duration) {
+                  e.target.seekTo(holdPoint(layer, duration), true);
+                  e.target.pauseVideo();
+                }
+              }
+            }
+          } });
+        };
+        window.YT && YT.Player ? bind() : ytQueue.push(bind);
+      }
+      function onYouTubeIframeAPIReady() { ytQueue.splice(0).forEach((f) => f()); }
+
+      let allPaused = false;
+      // Space / K = pause or resume video      Esc = close credits
+      document.addEventListener("keydown", (e) => {
+        const k = e.key.toLowerCase();
+        if (e.code === "Space" || k === "k") {
+          e.preventDefault();
+          allPaused = !allPaused;
+          const layer = document.querySelector(".layer.on");
+          const p = layer?.player;
+          if (allPaused) { if (p) p.pauseVideo(); }
+          else if (p && !layer.held) p.playVideo();
+        }
+      });
+      document.addEventListener("click", () => {
+        const layer = document.querySelector(".layer.on") || document.querySelector(".layer");
+        const p = layer?.player;
+        if (p && !allPaused && p.getPlayerState() !== YT.PlayerState.PLAYING) {
+          p.mute();
+          p.playVideo();
+        }
+      });
+
+      // ----- Credits tab (built from the LOCATIONS list) -----
+      const creditsBtn = document.getElementById("creditsBtn");
+      const panel = document.getElementById("creditsPanel");
+      panel.innerHTML =
+        `<p class="ch">Sunrise videos (YouTube)</p>` +
+        LOCATIONS.map((l) => `<p><b>${l.name}</b>${l.title ? " · " + l.title : ""} <a href="https://www.youtube.com/watch?v=${l.video}" target="_blank" rel="noopener">Watch ↗</a></p>`).join("") +
+        `<p class="note">Sunrise times are live (SunriseSunset.io). The footage was recorded by others and belongs to its creators. Each video page shows the channel name.</p>`;
+      creditsBtn.addEventListener("click", () => panel.classList.toggle("open"));
+      document.addEventListener("click", (e) => { if (!e.target.closest("#ui")) panel.classList.remove("open"); });
+      document.addEventListener("keydown", (e) => { if (e.key === "Escape") panel.classList.remove("open"); });
+
+      if (location.protocol === "file:") {
+        const e = document.getElementById("error");
+        e.hidden = false;
+        e.textContent = "Opened as a file: YouTube will block videos. Use Live Server or python3 -m http.server 8000.";
+      }
+
+      // Hold the final frame a few seconds before the end, so YouTube's end screen never appears.
+      // Press D to show a small readout (place, time / length, hold point) for tuning trimEnd.
+      const dbg = document.getElementById("debug");
+      const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+      function holdPoint(layer, duration) {
+        const cut = layer.trimEnd != null ? layer.trimEnd : Math.min(TRIM_END, Math.max(0, duration - layer.startAt - 1));
+        return duration - cut;
+      }
+      document.addEventListener("keydown", (e) => { if (e.key.toLowerCase() === "d") dbg.hidden = !dbg.hidden; });
+      setInterval(() => {
+        const layer = document.querySelector(".layer.on");
+        const p = layer && layer.player;
+        if (!p || !p.getDuration || allPaused || layer.held) return;
+        const d = p.getDuration(), t = p.getCurrentTime();
+        if (!d) { dbg.textContent = `${layer.place} · live or loading, no hold`; return; }   // live streams have no end
+        const stopAt = holdPoint(layer, d);
+        dbg.textContent = `${layer.place} · ${mmss(t)} / ${mmss(d)} · holds at ${mmss(stopAt)} (cut ${Math.round(d - stopAt)}s)`;
+        if (t >= stopAt) { layer.held = true; p.pauseVideo(); }
+      }, 500);
+
+      loadAll();
+      setInterval(render, TICK_MS);
+    </script>
+    <script src="https://www.youtube.com/iframe_api"></script>
+  </body>
+</html>
